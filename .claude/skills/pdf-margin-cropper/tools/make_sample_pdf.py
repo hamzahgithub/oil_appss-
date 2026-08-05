@@ -146,14 +146,41 @@ def build_page(number: int, rng: random.Random, rtl: bool = False) -> np.ndarray
     return canvas
 
 
+STRIP_PAGES = (15, 16)
+STRIP_COUNT = 5
+
+
+def insert_strips(page, canvas: np.ndarray, scale: float) -> None:
+    """Place the page as several stacked image strips, the way Word exports a scan.
+
+    This is the layout that catches a cropper out. Each strip is only a fraction of the page
+    by area, so an "ignore objects that cover most of the page" rule lets every one of them
+    through — yet each strip spans the full width of the *sheet*, blank margins included. A
+    detector that believes image bounding boxes will pin the crop to the paper edge and remove
+    nothing at all.
+    """
+    height, width = canvas.shape[:2]
+    edges = np.linspace(0, height, STRIP_COUNT + 1).astype(int)
+    for index in range(STRIP_COUNT):
+        top, bottom = edges[index], edges[index + 1]
+        ok, encoded = cv2.imencode(".png", canvas[top:bottom])
+        if not ok:
+            raise SystemExit("failed to encode page strip")
+        page.insert_image(
+            fitz.Rect(0, top * scale, width * scale, bottom * scale), stream=encoded.tobytes()
+        )
+
+
 def main(argv: list[str]) -> int:
     out = Path(argv[1]) if len(argv) > 1 else Path("sample.pdf")
     rng = random.Random(20240815)
     doc = fitz.open()
     scale = 72.0 / DPI
 
-    for number in range(1, 15):
-        # The last two pages are laid out right-to-left, like the Arabic books this tool is
+    for number in range(1, 17):
+        # Pages 15-16 are placed as stacked image strips further down; build them the same way
+        # but hand them to insert_strips instead of a single insert_image.
+        # The last four pages are laid out right-to-left, like the Arabic books this tool is
         # aimed at, with the binding margin on the opposite side.
         canvas = build_page(number, rng, rtl=number >= 13)
         fill = 246
@@ -163,22 +190,28 @@ def main(argv: list[str]) -> int:
         if number in (3, 8):
             canvas = tilt(canvas, 1.3 if number == 3 else -1.1, fill)
 
-        ok, encoded = cv2.imencode(".png", canvas)
-        if not ok:
-            raise SystemExit("failed to encode page image")
         height, width = canvas.shape[:2]
         page = doc.new_page(width=width * scale, height=height * scale)
-        page.insert_image(fitz.Rect(0, 0, width * scale, height * scale), stream=encoded.tobytes())
+        if number in STRIP_PAGES:
+            insert_strips(page, canvas, scale)
+        else:
+            ok, encoded = cv2.imencode(".png", canvas)
+            if not ok:
+                raise SystemExit("failed to encode page image")
+            page.insert_image(
+                fitz.Rect(0, 0, width * scale, height * scale), stream=encoded.tobytes()
+            )
 
     doc.save(out, garbage=3, deflate=True)
     doc.close()
-    print(f"Wrote {out} (14 pages)")
+    print(f"Wrote {out} (16 pages)")
     print("  odd pages have the wider margin on the left, even pages on the right")
     print("  pages 2, 6, 9 have a dark scanner border; page 3 has one and is tilted")
     print("  page 3 tilts +1.3 deg, page 8 tilts -1.1 deg")
     print("  page 5 has a footnote block, page 7 a full-width table, page 9 an edge figure")
     print("  page 11 is blank and should be skipped")
-    print("  pages 13-14 are laid out right-to-left, with the margins mirrored")
+    print("  pages 13-16 are laid out right-to-left, with the margins mirrored")
+    print("  pages 15-16 arrive as stacked image strips, the way Word exports a scan")
     return 0
 
 
