@@ -1,0 +1,10 @@
+# pdf-margin-cropper dependencies
+# Install with:  pip install -r requirements.txt
+
+pymupdf>=1.23.0              # reading PDFs, rendering pages, editing the CropBox
+numpy>=1.24.0                # column/row profiles and the margin statistics
+opencv-python-headless>=4.8.0  # thresholding, denoising, skew estimation, preview overlays
+
+# Pillow is intentionally not required: OpenCV already handles every image operation the
+# tool performs, so adding Pillow would only be an extra download. Installing it anyway is
+# harmless. Likewise tqdm is optional — the progress bar falls back to a built-in one.

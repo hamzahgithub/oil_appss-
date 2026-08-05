@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*_cropped.pdf
+*_preview.pdf
+*_preview_png/
