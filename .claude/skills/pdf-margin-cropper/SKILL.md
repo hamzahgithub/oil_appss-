@@ -45,7 +45,8 @@ alone and why, and the average width reduction.
 | User wants more space gained | `--safety-margin-mm 2` |
 | Page widths should vary with each page's own content | `--mode per-page` |
 | Book has no inner/outer margin difference | `--group all` |
-| Suspiciously little was cropped | `--max-crop-percent 25`, or check the preview for a stray mark in the margin |
+| Summary says the cap decided the crop | raise `--max-crop-percent` (try 32) — the pages have more margin than it allows |
+| Suspiciously little was cropped | check the preview for a stray mark in the margin |
 | Many pages skipped as low confidence | lower `--min-confidence`, or inspect with `--verbose` |
 | Scans are visibly tilted | `--deskew` for accurate measurement; add `--deskew-render` to actually straighten |
 | Only part of the document | `--pages "1-40,55"` — other pages are copied through unchanged |

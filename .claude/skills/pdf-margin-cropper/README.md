@@ -236,8 +236,16 @@ one of:
   is being protected on purpose. `--preview` will show you what;
 - the scan is very dark or low contrast. Try `--ink-threshold 0.9`.
 
-**Too little was cropped.** Lower `--safety-margin-mm`, raise `--max-crop-percent`, or use
-`--mode per-page` if the pages vary a lot.
+**Too little was cropped.** Check the summary first — if it says the cap decided the crop, the
+pages simply have more margin than `--max-crop-percent` allows and raising it will recover real
+width. A scan sitting on a larger sheet than it needs (an A5 book scanned onto A4, say) easily
+has 25 % of margin on each side, well past the default 18 %:
+
+```powershell
+python pdf_margin_cropper.py book.pdf --max-crop-percent 32
+```
+
+Otherwise lower `--safety-margin-mm`, or use `--mode per-page` if the pages vary a lot.
 
 **Too much was cropped / something got cut.** Raise `--safety-margin-mm`, raise
 `--min-confidence`, and send the preview PDF along when reporting it.

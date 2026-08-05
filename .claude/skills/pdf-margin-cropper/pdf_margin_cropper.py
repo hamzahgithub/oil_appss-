@@ -159,6 +159,7 @@ class PageMeasurement:
     skew_deg: float = 0.0
     source: str = ""  # which signals contributed
     reason: str = ""  # why the page is not usable
+    capped: bool = False  # --max-crop-percent, not the content, decided this page's crop
 
     def straightened(self) -> "PageMeasurement":
         """This measurement re-expressed in the deskewed frame."""
@@ -834,6 +835,10 @@ def decide_crop(
 
     # Hard cap on how much of the width may disappear from either side.
     cap = width * cfg.max_crop_percent / 100.0
+    if x0 > cap or x1 < width - cap:
+        # Worth saying out loud: the page had more margin than the cap allows, so the cap —
+        # not the content — is deciding the crop, and raising it would gain real width.
+        measurement.capped = True
     x0 = clamp(x0, 0.0, cap)
     x1 = clamp(x1, width - cap, width)
 
@@ -1364,6 +1369,15 @@ def print_summary(summary: RunSummary, cfg: CropConfig) -> None:
         deskewed = sum(1 for r in cropped if r.deskewed)
         if deskewed:
             print(f"  Pages straightened    : {deskewed} (re-rendered at {cfg.render_dpi} dpi)")
+
+    capped = sum(1 for m in summary.measurements if m.capped)
+    if capped:
+        print(
+            f"\n  Note: {capped} page(s) had more margin than --max-crop-percent "
+            f"({cfg.max_crop_percent:.0f}%) allows,\n"
+            f"  so the cap decided the crop rather than the content. Raising it would "
+            f"recover more width."
+        )
 
     if skipped:
         reasons: Dict[str, int] = {}
