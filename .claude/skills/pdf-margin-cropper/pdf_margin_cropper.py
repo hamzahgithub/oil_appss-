@@ -175,15 +175,16 @@ class PageMeasurement:
         return self.content is not None and not self.reason
 
     @property
-    def left_frac(self) -> float:
+    def left_margin_pt(self) -> float:
+        """Blank space to the left of the content, in points."""
         assert self.content is not None
-        return self.content[0] / self.width_pt
+        return self.content[0]
 
     @property
-    def right_frac(self) -> float:
-        """Blank share of the width on the right-hand side."""
+    def right_margin_pt(self) -> float:
+        """Blank space to the right of the content, in points."""
         assert self.content is not None
-        return (self.width_pt - self.content[1]) / self.width_pt
+        return self.width_pt - self.content[1]
 
 
 @dataclass
@@ -359,14 +360,19 @@ def content_mask(mask, dpi: int):
 def detect_paper_region(gray):
     """Locate the physical sheet inside any dark scanner border.
 
-    Returns ``(region, (x0, x1, y0, y1))`` where ``region`` is a 0/1 mask of the sheet and
-    the tuple is its bounding box in pixels, or ``None`` when no convincing sheet is found
+    Returns ``(inner, sheet)``, two 0/1 masks, or ``None`` when no convincing sheet is found
     (in which case the caller falls back to the whole rendered page).
 
-    The sheet is a filled area rather than a pair of x-limits on purpose: a dark border
-    above and below the paper would otherwise be counted as ink in *every* column and make
-    the page look full-width.  The region is also eroded slightly so the dark-to-white
-    transition at the paper edge is not mistaken for a printed rule.
+    The sheet is a filled area rather than a pair of x-limits on purpose: a dark border above
+    and below the paper would otherwise be counted as ink in *every* column and make the page
+    look full-width.
+
+    The two masks serve different jobs, and conflating them causes a subtle bug. ``inner`` is
+    eroded slightly and is what the ink mask is restricted to, so the dark-to-white transition
+    at the paper edge is not read as a printed rule. ``sheet`` is the region as found, and is
+    what limits how far the crop may reach. Using the eroded mask as that limit would shave a
+    further millimetre of real paper off every time the tool was run on its own output, since
+    each pass would erode the new edge again.
     """
     height, width = gray.shape[:2]
     smoothed = cv2.medianBlur(gray, 5)
@@ -390,16 +396,14 @@ def detect_paper_region(gray):
     if (w * h) < 0.35 * width * height:
         return None
 
-    region = np.zeros((height, width), np.uint8)
-    cv2.drawContours(region, [largest], -1, 1, thickness=-1)
+    sheet = np.zeros((height, width), np.uint8)
+    cv2.drawContours(sheet, [largest], -1, 1, thickness=-1)
 
     inset = max(2, int(round(0.006 * min(height, width))))
-    region = cv2.erode(region, np.ones((2 * inset + 1, 2 * inset + 1), np.uint8))
-    columns = np.flatnonzero(region.any(axis=0))
-    rows = np.flatnonzero(region.any(axis=1))
-    if columns.size == 0 or rows.size == 0:
+    inner = cv2.erode(sheet, np.ones((2 * inset + 1, 2 * inset + 1), np.uint8))
+    if not inner.any():
         return None
-    return region, (int(columns[0]), int(columns[-1]) + 1, int(rows[0]), int(rows[-1]) + 1)
+    return inner, sheet
 
 
 # --------------------------------------------------------------------------------------
@@ -659,7 +663,7 @@ def measure_page(page, cfg: CropConfig) -> PageMeasurement:
         return int(columns[0]), int(columns[-1]) + 1
 
     paper = detect_paper_region(gray)
-    region = paper[0] if paper is not None else None
+    region, sheet = paper if paper is not None else (None, None)
     mask = build_mask(gray, region)
 
     # Optional deskew: straighten the *detection* image so the measurement describes the
@@ -673,14 +677,16 @@ def measure_page(page, cfg: CropConfig) -> PageMeasurement:
             gray = _rotate(gray, skew, border_value=255)
             if region is not None:
                 region = _rotate(region, skew, border_value=0)
+                sheet = _rotate(sheet, skew, border_value=0)
             mask = build_mask(gray, region)
         else:
             skew = 0.0
     measurement.skew_deg = skew
 
     px0, px1 = sheet_columns(region)
-    if region is not None:
-        core0, core1 = sheet_core_columns(region, (px0, px1))
+    if sheet is not None:
+        # The crop limit comes from the sheet as found, not the eroded copy used for masking.
+        core0, core1 = sheet_core_columns(sheet, sheet_columns(sheet))
         measurement.paper_straight = (core0 / zoom, core1 / zoom)
         measurement.paper = widen_for_skew(core0 / zoom, core1 / zoom, height_pt, skew)
 
@@ -759,11 +765,17 @@ def group_key(index: int, cfg: CropConfig) -> str:
 def aggregate_bounds(
     measurements: Sequence[PageMeasurement], cfg: CropConfig
 ) -> Dict[str, Tuple[float, float]]:
-    """Pick one conservative (left, right) blank fraction per group.
+    """Pick one conservative (left, right) blank margin per group, in points.
 
-    Uses a low percentile of the measured blank margins — effectively the narrowest margin
-    in the group — so that a handful of unusually wide pages cannot push the crop into any
-    other page's content, while genuine outliers do not veto cropping the whole book.
+    Uses a low percentile of the measured blank margins — effectively the narrowest margin in
+    the group — so that a handful of unusually wide pages cannot push the crop into any other
+    page's content, while genuine outliers do not veto cropping the whole book.
+
+    Margins are pooled as absolute lengths rather than as a share of the page width. A share
+    only means the same thing while every page is the same width, and pages stop being the
+    same width as soon as some of them carry a scanner border — or as soon as the tool is run
+    a second time on its own output. Pooling shares in that state leaves a little more to trim
+    on the wider pages every run, so the document never settles.
     """
     usable = [m for m in measurements if m.usable]
     if not usable:
@@ -774,16 +786,16 @@ def aggregate_bounds(
         buckets.setdefault(group_key(m.index, cfg), []).append(m)
 
     # A group with too little evidence borrows the document-wide figure instead.
-    combined_left = float(np.percentile([m.left_frac for m in usable], cfg.outlier_percentile))
-    combined_right = float(np.percentile([m.right_frac for m in usable], cfg.outlier_percentile))
+    combined_left = float(np.percentile([m.left_margin_pt for m in usable], cfg.outlier_percentile))
+    combined_right = float(np.percentile([m.right_margin_pt for m in usable], cfg.outlier_percentile))
 
     bounds: Dict[str, Tuple[float, float]] = {}
     for name, group in buckets.items():
         if len(group) < 3:
             bounds[name] = (combined_left, combined_right)
             continue
-        left = float(np.percentile([m.left_frac for m in group], cfg.outlier_percentile))
-        right = float(np.percentile([m.right_frac for m in group], cfg.outlier_percentile))
+        left = float(np.percentile([m.left_margin_pt for m in group], cfg.outlier_percentile))
+        right = float(np.percentile([m.right_margin_pt for m in group], cfg.outlier_percentile))
         bounds[name] = (left, right)
     return bounds
 
@@ -808,10 +820,10 @@ def decide_crop(
         key = group_key(measurement.index, cfg)
         if key not in uniform_bounds:
             return None, "no usable measurement for this group"
-        left_frac, right_frac = uniform_bounds[key]
+        left_margin, right_margin = uniform_bounds[key]
         # Never cut into what *this* page actually shows.
-        content_x0 = min(left_frac * width, measurement.content[0])
-        content_x1 = max(width - right_frac * width, measurement.content[1])
+        content_x0 = min(left_margin, measurement.content[0])
+        content_x1 = max(width - right_margin, measurement.content[1])
     else:
         content_x0, content_x1 = measurement.content
 
@@ -1340,9 +1352,9 @@ def print_summary(summary: RunSummary, cfg: CropConfig) -> None:
     print(f"  Pages left untouched  : {len(skipped)}")
 
     if summary.uniform_bounds:
-        print("  Uniform crop chosen   :")
+        print("  Margin found          :")
         for name, (left, right) in sorted(summary.uniform_bounds.items()):
-            print(f"      {name:<5} left {left * 100:5.2f}% of width, right {right * 100:5.2f}%")
+            print(f"      {name:<5} left {pt_to_mm(left):5.1f} mm, right {pt_to_mm(right):5.1f} mm")
 
     if cropped:
         reductions = [r.reduction_percent for r in cropped]

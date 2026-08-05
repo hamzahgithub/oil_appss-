@@ -69,12 +69,32 @@ alone and why, and the average width reduction.
 
 ## Testing a change to the tool
 
+Run the suite after any change to the detection or decision logic:
+
 ```bash
-python tools/make_sample_pdf.py sample.pdf     # synthetic scanned book, 12 pages
-python pdf_margin_cropper.py sample.pdf --preview --preview-png
+python tools/run_tests.py          # expect: TOTAL: 28 passed, 0 failed
 ```
 
-The fixture deliberately includes asymmetric odd/even margins, dark scanner borders, tilted
-sheets, a footnote block, a full-width table, a figure near the paper edge, margin speckle
-and a blank page. After any change, confirm that no page loses content and that page heights
-are unchanged.
+It builds a synthetic scanned book — asymmetric odd/even margins, dark scanner borders, tilted
+sheets, a footnote block, a full-width table, a figure near the paper edge, margin dust, a
+blank leaf and two right-to-left pages — then runs the cropper across every mode and input
+shape (including `/Rotate 90`, a digital PDF with a text layer, and an already-cropped file)
+and checks each result with `tools/verify_crop.py`.
+
+`verify_crop.py` is the check that matters: the output must be an exact horizontal sub-image
+of the input, and no real ink may fall outside it. Use it directly on any pair of files:
+
+```bash
+python tools/verify_crop.py book.pdf book_cropped.pdf
+```
+
+To test against a real page when you only have a screenshot of it, `page_from_screenshot.py`
+isolates the page from the viewer's chrome and wraps it as a PDF. If the user drew on the
+screenshot to show the crop they want, pass `--strip-ink red` so the annotation is erased
+before the cropper sees it — it would otherwise count as content — and compare the reported
+annotation extent against what the cropper chooses:
+
+```bash
+python tools/page_from_screenshot.py page.jpg -o real_page.pdf --strip-ink red
+python tools/run_tests.py --real-page real_page.pdf
+```

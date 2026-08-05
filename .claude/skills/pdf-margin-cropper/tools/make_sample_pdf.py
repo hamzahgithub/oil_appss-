@@ -86,17 +86,22 @@ def tilt(canvas, degrees: float, fill: int = 246) -> np.ndarray:
     )
 
 
-def build_page(number: int, rng: random.Random) -> np.ndarray:
+def build_page(number: int, rng: random.Random, rtl: bool = False) -> np.ndarray:
     canvas = paper(PAGE_W, PAGE_H, rng)
 
     if number == 11:  # a genuinely blank leaf — must be skipped, not mangled
         speckle(canvas, rng, count=12)
         return canvas
 
-    # Recto (odd) pages carry the wider margin on the left, verso pages on the right.
+    # Recto (odd) pages carry the wider margin on the left, verso pages on the right — and the
+    # other way round in a right-to-left book, where the binding is on the other side. Column
+    # detection counts ink and knows nothing of scripts, so a page set the other way must come
+    # out the same; these pages exist to keep it that way.
     inner, outer = 175, 105
     left = inner if number % 2 == 1 else outer
     right = outer if number % 2 == 1 else inner
+    if rtl:
+        left, right = right, left
     block = PAGE_W - left - right
 
     cv2.putText(canvas, "CHAPTER ONE - SAMPLE SCAN", (left, 95), FONT, 0.5, 60, 1, cv2.LINE_AA)
@@ -133,7 +138,8 @@ def build_page(number: int, rng: random.Random) -> np.ndarray:
     # Running footer: page number on the outer edge, as books usually set it.
     label = str(number)
     (tw, _), _ = cv2.getTextSize(label, FONT, 0.6, 2)
-    px = (PAGE_W - right - tw) if number % 2 == 1 else left
+    outer_right = (number % 2 == 1) != rtl
+    px = (PAGE_W - right - tw) if outer_right else left
     cv2.putText(canvas, label, (px, PAGE_H - 90), FONT, 0.6, 50, 2, cv2.LINE_AA)
 
     speckle(canvas, rng)
@@ -146,8 +152,10 @@ def main(argv: list[str]) -> int:
     doc = fitz.open()
     scale = 72.0 / DPI
 
-    for number in range(1, 13):
-        canvas = build_page(number, rng)
+    for number in range(1, 15):
+        # The last two pages are laid out right-to-left, like the Arabic books this tool is
+        # aimed at, with the binding margin on the opposite side.
+        canvas = build_page(number, rng, rtl=number >= 13)
         fill = 246
         # Border first, then tilt: a skewed sheet carries its scanner border with it.
         if number in (2, 3, 6, 9):
@@ -164,12 +172,13 @@ def main(argv: list[str]) -> int:
 
     doc.save(out, garbage=3, deflate=True)
     doc.close()
-    print(f"Wrote {out} (12 pages)")
+    print(f"Wrote {out} (14 pages)")
     print("  odd pages have the wider margin on the left, even pages on the right")
     print("  pages 2, 6, 9 have a dark scanner border; page 3 has one and is tilted")
     print("  page 3 tilts +1.3 deg, page 8 tilts -1.1 deg")
     print("  page 5 has a footnote block, page 7 a full-width table, page 9 an edge figure")
     print("  page 11 is blank and should be skipped")
+    print("  pages 13-14 are laid out right-to-left, with the margins mirrored")
     return 0
 
 

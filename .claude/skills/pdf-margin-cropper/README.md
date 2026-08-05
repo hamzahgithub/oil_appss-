@@ -116,9 +116,9 @@ SUMMARY
   Pages examined        : 312
   Pages cropped         : 308
   Pages left untouched  : 4
-  Uniform crop chosen   :
-      even  left  9.49% of width, right 17.53%
-      odd   left 16.31% of width, right  6.96%
+  Margin found          :
+      even  left  16.1 mm, right  19.2 mm
+      odd   left  18.3 mm, right  12.5 mm
   Width reduction       : avg 20.7%, max 22.7%
   Removed per side      : left avg 18.4 mm, right avg 17.6 mm
   Reasons pages were left untouched:
@@ -253,12 +253,38 @@ enable long paths in Windows settings.
 ## Testing
 
 ```powershell
-python tools\make_sample_pdf.py sample.pdf
-python pdf_margin_cropper.py sample.pdf --preview --preview-png
-python pdf_margin_cropper.py sample.pdf
+python tools\run_tests.py
 ```
 
-`make_sample_pdf.py` builds a synthetic 12-page "scanned book" containing the cases that
-break naive croppers: wider inner margins that swap between odd and even pages, dark scanner
-borders, sheets lying askew on the platen, a footnote block set wider than the body, a
-full-width table, a figure close to the paper edge, dust in the margins and a blank leaf.
+That is the whole suite: it builds the fixture, runs the cropper across every mode and input
+shape, and checks each result. Expect `TOTAL: 28 passed, 0 failed`.
+
+Three tools sit behind it, each useful on its own.
+
+**`tools\make_sample_pdf.py`** builds a synthetic 14-page "scanned book" containing the cases
+that break naive croppers: wider inner margins that swap between odd and even pages, dark
+scanner borders, sheets lying askew on the platen, a footnote block set wider than the body, a
+full-width table, a figure close to the paper edge, dust in the margins, a blank leaf, and two
+right-to-left pages with the margins mirrored.
+
+**`tools\verify_crop.py`** is the check that matters. Give it an original and a cropped file
+and it confirms the output is an exact horizontal sub-image of the input — so nothing was
+scaled, stretched or resampled — and that no real ink falls outside that window, so nothing
+was cut. It exits 0 or 1, so it works as a plain test command:
+
+```powershell
+python tools\verify_crop.py book.pdf book_cropped.pdf
+```
+
+**`tools\page_from_screenshot.py`** lets you test against a page of your own without needing
+the PDF. Screenshot the page in your phone's PDF viewer, and it finds the page between the
+viewer's letterbox bands and wraps it as a single-page PDF. If you drew on the screenshot to
+mark the crop you wanted, `--strip-ink red` erases the annotation first — otherwise the ink
+counts as content — and reports where it was, so you can compare it against what the cropper
+decides:
+
+```powershell
+python tools\page_from_screenshot.py page.jpg -o real_page.pdf --strip-ink red
+python pdf_margin_cropper.py real_page.pdf --preview --preview-png
+python tools\run_tests.py --real-page real_page.pdf
+```
