@@ -159,6 +159,7 @@ class PageMeasurement:
     skew_deg: float = 0.0
     source: str = ""  # which signals contributed
     reason: str = ""  # why the page is not usable
+    capped: bool = False  # --max-crop-percent, not the content, decided this page's crop
 
     def straightened(self) -> "PageMeasurement":
         """This measurement re-expressed in the deskewed frame."""
@@ -558,13 +559,21 @@ def band_agreement(mask, x_lo: int, x_hi: int, bands: int = 8) -> float:
     return float(clamp(1.0 - spread / (0.30 * width), 0.0, 1.0))
 
 
-def content_bounds_from_text(page) -> Optional[Tuple[float, float]]:
-    """Content extent taken from the PDF's own objects, when it has any.
+def text_layer_bounds(page) -> Optional[Tuple[float, float]]:
+    """Content extent taken from the PDF's text layer, when it has one.
 
-    Many scanned books carry an OCR text layer; where present it is the most reliable
-    description of the text region.  Objects that span virtually the whole page — the scan
-    image itself, a full-page background rectangle — are ignored, since they describe the
-    sheet rather than the content on it.
+    Many scanned books carry an OCR text layer, and where present it describes the text
+    region more reliably than thresholding can: OCR words are known text even where the ink
+    is too faint for the pixel pass to be sure of.
+
+    Only words count here. Images and vector drawings are deliberately ignored, because they
+    are *rendered onto the page* — the pixel pass already sees precisely what they draw,
+    while their declared bounding boxes also cover whatever blank padding surrounds that
+    content, which is exactly the margin this tool exists to remove. A scan exported from a
+    word processor is the case that punishes getting this wrong: the page arrives sliced into
+    several image strips, each one only a tenth of the page by area but each spanning the full
+    width of the *sheet*. Trusting those boxes pins the crop to the paper edge and leaves the
+    margin untouched.
     """
     page_width = page.rect.width
     page_height = page.rect.height
@@ -572,7 +581,6 @@ def content_bounds_from_text(page) -> Optional[Tuple[float, float]]:
         return None
 
     rotation = page.rotation_matrix
-    full_page_area = 0.9 * page_width * page_height
     x0, x1 = math.inf, -math.inf
 
     def consider(rect) -> None:
@@ -581,8 +589,6 @@ def content_bounds_from_text(page) -> Optional[Tuple[float, float]]:
         rect.normalize()
         if rect.is_empty or rect.is_infinite:
             return
-        if rect.width * rect.height >= full_page_area:
-            return  # the scan image / page background, not content
         if rect.width < 0.4 or rect.height < 1.0:
             return  # degenerate OCR artefact
         x0 = min(x0, rect.x0)
@@ -591,18 +597,6 @@ def content_bounds_from_text(page) -> Optional[Tuple[float, float]]:
     try:
         for word in page.get_text("words"):
             consider(word[:4])
-    except Exception:
-        pass
-
-    try:
-        for info in page.get_image_info():
-            consider(info["bbox"])
-    except Exception:
-        pass
-
-    try:
-        for drawing in page.get_drawings():
-            consider(drawing["rect"])
     except Exception:
         pass
 
@@ -707,7 +701,7 @@ def measure_page(page, cfg: CropConfig) -> PageMeasurement:
 
     content_x0, content_x1 = pixel_x0, pixel_x1
     if cfg.use_text_layer:
-        text_bounds = content_bounds_from_text(page)
+        text_bounds = text_layer_bounds(page)
         if text_bounds is not None:
             # Union of both signals: whichever reaches further out wins, so content seen by
             # only one of them can never be cropped away.
@@ -841,6 +835,10 @@ def decide_crop(
 
     # Hard cap on how much of the width may disappear from either side.
     cap = width * cfg.max_crop_percent / 100.0
+    if x0 > cap or x1 < width - cap:
+        # Worth saying out loud: the page had more margin than the cap allows, so the cap —
+        # not the content — is deciding the crop, and raising it would gain real width.
+        measurement.capped = True
     x0 = clamp(x0, 0.0, cap)
     x1 = clamp(x1, width - cap, width)
 
@@ -1371,6 +1369,15 @@ def print_summary(summary: RunSummary, cfg: CropConfig) -> None:
         deskewed = sum(1 for r in cropped if r.deskewed)
         if deskewed:
             print(f"  Pages straightened    : {deskewed} (re-rendered at {cfg.render_dpi} dpi)")
+
+    capped = sum(1 for m in summary.measurements if m.capped)
+    if capped:
+        print(
+            f"\n  Note: {capped} page(s) had more margin than --max-crop-percent "
+            f"({cfg.max_crop_percent:.0f}%) allows,\n"
+            f"  so the cap decided the crop rather than the content. Raising it would "
+            f"recover more width."
+        )
 
     if skipped:
         reasons: Dict[str, int] = {}
